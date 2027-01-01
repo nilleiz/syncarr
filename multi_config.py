@@ -186,6 +186,7 @@ def _load_environment_config(env):
             profile_mappings.append({
                 'source_profile': env.get(mapping_prefix + '_SOURCE_PROFILE'),
                 'source_profile_id': env.get(mapping_prefix + '_SOURCE_PROFILE_ID'),
+                'source_tag': env.get(mapping_prefix + '_SOURCE_TAG'),
                 'target_profile': env.get(mapping_prefix + '_TARGET_PROFILE'),
                 'target_profile_id': env.get(mapping_prefix + '_TARGET_PROFILE_ID'),
             })
@@ -414,6 +415,7 @@ def _normalize_profile_mappings(raw_mappings, pair_id):
             raise ConfigurationError('Pair {} profile mapping {} must be a mapping'.format(pair_id, index))
         source_name = _optional_text(mapping.get('source_profile'))
         source_id = _optional_int(mapping.get('source_profile_id'), 'source_profile_id')
+        source_tag = _optional_text(mapping.get('source_tag'))
         target_name = _optional_text(mapping.get('target_profile'))
         target_id = _optional_int(mapping.get('target_profile_id'), 'target_profile_id')
         if (source_name is None) == (source_id is None):
@@ -423,12 +425,15 @@ def _normalize_profile_mappings(raw_mappings, pair_id):
             raise ConfigurationError(
                 'Pair {} profile mapping {} needs exactly one target profile name or ID'.format(pair_id, index))
         selector = ('id', source_id) if source_id is not None else ('name', source_name.casefold())
+        selector += (source_tag.casefold() if source_tag is not None else None,)
         if selector in source_selectors:
-            raise ConfigurationError('Pair {} maps one source profile more than once'.format(pair_id))
+            raise ConfigurationError(
+                'Pair {} maps one source profile more than once for the same source tag'.format(pair_id))
         source_selectors.add(selector)
         mappings.append({
             'source_profile': source_name,
             'source_profile_id': source_id,
+            'source_tag': source_tag,
             'target_profile': target_name,
             'target_profile_id': target_id,
         })

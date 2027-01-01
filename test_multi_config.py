@@ -3,7 +3,8 @@ import tempfile
 import unittest
 
 from multi_config import (ConfigurationError, _normalize_instance, _normalize_job,
-                          _normalize_pair, load_multi_job_config)
+                          _normalize_pair, _normalize_profile_mappings,
+                          load_multi_job_config)
 
 
 class MultiJobConfigTests(unittest.TestCase):
@@ -259,6 +260,7 @@ pairs:
             'SYNCARR_PAIR_1_PROFILE_MAPPING_COUNT': '1',
             'SYNCARR_PAIR_1_PROFILE_MAPPING_1_SOURCE_PROFILE_ID': '1',
             'SYNCARR_PAIR_1_PROFILE_MAPPING_1_TARGET_PROFILE_ID': '2',
+            'SYNCARR_PAIR_1_PROFILE_MAPPING_1_SOURCE_TAG': '5-guest',
             'SYNCARR_PAIR_1_RULE_COUNT': '2',
             'SYNCARR_PAIR_1_RULE_1_ID': 'filtered',
             'SYNCARR_PAIR_1_RULE_1_SOURCE_QUALITY_MATCH': '^Bluray',
@@ -271,6 +273,7 @@ pairs:
         self.assertEqual(config['units'][0]['interval_seconds'], 90)
         self.assertEqual(first['source_quality_match'], '^Bluray')
         self.assertEqual(first['profile_mappings'][0]['source_profile_id'], 1)
+        self.assertEqual(first['profile_mappings'][0]['source_tag'], '5-guest')
         self.assertEqual(first['source_profile_filters'], ['HD', 'UHD'])
         self.assertEqual(first['source_profile_filter_ids'], [5, 6])
         self.assertEqual(second['source_profile_filter_ids'], [3, 4])
@@ -343,6 +346,20 @@ pairs:
         self.assertEqual(config['units'][0]['key'], 'job:legacy')
         self.assertEqual(config['units'][0]['interval_seconds'], 17)
         self.assertEqual(config['units'][1]['key'], 'pair:new')
+
+    def test_profile_mapping_accepts_source_tag_beside_plain_mapping(self):
+        mappings = _normalize_profile_mappings([
+            {'source_profile': 'UHD', 'target_profile': 'Web'},
+            {'source_profile': 'UHD', 'source_tag': '5-guest', 'target_profile': 'HD'},
+        ], 'movies')
+        self.assertEqual([mapping['source_tag'] for mapping in mappings], [None, '5-guest'])
+
+    def test_profile_mapping_rejects_duplicate_source_tag(self):
+        with self.assertRaises(ConfigurationError):
+            _normalize_profile_mappings([
+                {'source_profile': 'UHD', 'source_tag': 'Guest', 'target_profile': 'Web'},
+                {'source_profile': 'uhd', 'source_tag': 'guest', 'target_profile': 'HD'},
+            ], 'movies')
 
     def test_pair_rejects_rule_override_of_profile_mapping(self):
         yaml_config = """instances:

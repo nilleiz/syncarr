@@ -31,6 +31,10 @@ class SyncError(Exception):
     """A remote request or sync operation failed without exposing credentials."""
 
 
+class ProfileMappingConflictError(SyncError):
+    """Several source tags of one item select different target profiles."""
+
+
 class MovieFileInventoryError(SyncError):
     """A required Radarr movie-file inventory could not be read."""
 
@@ -844,9 +848,13 @@ def _sonarr_episode_plan(incoming_jobs, clients, target_client, target_items,
             profile_filter_id, tag_filter_ids = resolved_filters[job['id']]
             passes = bool(content and _passes_filters(
                 content, source_client, job, profile_filter_id, tag_filter_ids))
-            profile_mapped = (not job.get('is_pair_rule') or
-                              _quality_profile_key(content.get('qualityProfileId')) in
-                              profile_maps.get(job.get('pair_id'), {})) if content else False
+            profile_mapped = bool(content)
+            if content and job.get('is_pair_rule'):
+                try:
+                    profile_mapped = _mapped_profile_id(
+                        content, profile_maps.get(job.get('pair_id'), {})) is not None
+                except ProfileMappingConflictError:
+                    profile_mapped = False
             tagged = (tag_ids[job['id']] is not None and tag_ids[job['id']] in target_tags)
 
             if content is not None and passes:
@@ -1285,8 +1293,14 @@ def _reinitialize_radarr_target(incoming_jobs, target_client, initial_target_ids
                 continue
 
             if job.get('is_pair_rule'):
-                source_profile_id = _quality_profile_key(source_movie.get('qualityProfileId'))
-                if source_profile_id not in target_profile_maps.get(job['pair_id'], {}):
+                try:
+                    recovery_profile_id = _mapped_profile_id(
+                        source_movie, target_profile_maps.get(job['pair_id'], {}))
+                except ProfileMappingConflictError as error:
+                    LOGGER.warning('Radarr recovery skipped movie %s under rule %s: %s',
+                                   key, _rule_label(job), error)
+                    continue
+                if recovery_profile_id is None:
                     continue
 
             if job['has_file_filters']:
@@ -1327,12 +1341,9 @@ def _reinitialize_radarr_target(incoming_jobs, target_client, initial_target_ids
             continue
 
         profile_demands = {
-            target_profile_id
+            _mapped_profile_id(source_movie, target_profile_maps.get(job['pair_id'], {}))
             for job, source_movie in qualifying_jobs
             if job.get('is_pair_rule')
-            for target_profile_id in [target_profile_maps.get(job['pair_id'], {}).get(
-                _quality_profile_key(source_movie.get('qualityProfileId')))]
-            if target_profile_id is not None
         }
         if len(profile_demands) > 1:
             LOGGER.warning('Radarr recovery skipped a conflicting target movie %s under rules %s',
@@ -1437,13 +1448,45 @@ def _resolve_pair_profile_maps(config, target_identity, clients):
             target_profile_id = _resolve_profile_selector(
                 target_client, mapping['target_profile'], mapping['target_profile_id'],
                 'target profile in pair {}'.format(pair['id']))
-            previous = resolved.get(source_profile_id)
+            entry = resolved.setdefault(source_profile_id, {'default': None, 'by_tag': {}})
+            source_tag = mapping.get('source_tag')
+            if source_tag is None:
+                previous = entry['default']
+                entry['default'] = target_profile_id
+            else:
+                source_tag_id = _resolve_source_tag(source_client, source_tag)
+                if source_tag_id is None:
+                    # No source item can carry a tag that does not exist.
+                    LOGGER.warning('Pair %s has a profile mapping for a source tag that does not exist; '
+                                   'the mapping is inactive', pair['id'])
+                    continue
+                previous = entry['by_tag'].get(source_tag_id)
+                entry['by_tag'][source_tag_id] = target_profile_id
             if previous is not None and previous != target_profile_id:
                 raise SyncError('Pair {} maps one source profile to conflicting target profiles'.format(
                     pair['id']))
-            resolved[source_profile_id] = target_profile_id
         maps[pair['id']] = resolved
     return maps
+
+
+def _resolve_source_tag(client, label):
+    matches = [tag for tag in client.tags()
+               if str(tag.get('label', '')).casefold() == label.casefold()]
+    if len(matches) > 1:
+        raise SyncError('A configured source tag is ambiguous')
+    return matches[0]['id'] if matches else None
+
+
+def _mapped_profile_id(content, pair_map):
+    """Select a target profile; a matching source tag wins over the plain mapping."""
+    entry = pair_map.get(_quality_profile_key(content.get('qualityProfileId')))
+    if entry is None:
+        return None
+    tagged = {entry['by_tag'][tag_id] for tag_id in content.get('tags') or []
+              if tag_id in entry['by_tag']}
+    if len(tagged) > 1:
+        raise ProfileMappingConflictError('Source tags select conflicting target profiles')
+    return next(iter(tagged)) if tagged else entry['default']
 
 
 def _candidate_for_rule(job, content, source_client, target_client, source_filters,
@@ -1472,8 +1515,7 @@ def _candidate_for_rule(job, content, source_client, target_client, source_filte
 
     profile_id = None
     if job.get('is_pair_rule'):
-        source_profile_id = _quality_profile_key(content.get('qualityProfileId'))
-        profile_id = profile_maps.get(job['pair_id'], {}).get(source_profile_id)
+        profile_id = _mapped_profile_id(content, profile_maps.get(job['pair_id'], {}))
         if profile_id is None:
             _log_entity(job, target_client, 'skip', 'source_profile_unmapped', content,
                         source_profile=content.get('qualityProfileId'), level=logging.DEBUG)
@@ -1630,6 +1672,13 @@ def _run_planned_cycle(config, due_jobs, clients, run_context=None, initial_targ
                     candidate = _candidate_for_rule(
                         job, content, source_client, target_client, filters[job['id']],
                         profile_maps.get(identity, {}), episode_cache, movie_file_cache)
+                except ProfileMappingConflictError as error:
+                    key = _content_key(content, target_client.arr_type)
+                    if key is not None:
+                        protected_keys.add(key)
+                    LOGGER.warning('Skipping source entity %s (%s) under rule %s: %s',
+                                   content.get('title'), key, _rule_label(job), error)
+                    continue
                 except SyncError as error:
                     success = False
                     LOGGER.error('Rule %s filter inventory failed (%s)',
