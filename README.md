@@ -30,6 +30,19 @@ The sample starts in `test_run` mode. Review the rules and logs, then set `test_
 
 Each pair connects two distinct instances of the same type. Radarr and Sonarr pairs use the same structure. Add as many uniquely named rules and profile mappings as needed. Rules inherit pair settings such as roots, monitoring, search, filters, dry-run, and deletion options; a value on a rule overrides that pair default. Rule IDs are unique within their pair.
 
+A profile mapping can set an optional `source_tag`. If the source item carries that tag, this mapping wins over the plain mapping for the same source profile. Use it, for example, to give items with a requester tag a different target profile:
+
+```yaml
+    profile_mappings:
+      - source_profile: Source 4K
+        target_profile: Target 4K
+      - source_profile: Source 4K
+        source_tag: 5-guest
+        target_profile: Target HD
+```
+
+Tag labels are matched case-insensitively. A label that does not exist on the source leaves its mapping inactive and logs a warning. If several tags on one item select different target profiles, Syncarr skips and protects that item.
+
 Radarr and Sonarr rules can be scoped to source quality profiles. Existing `source_profile_filter` and `source_profile_filter_id` select one profile. For multiple profiles, use `source_profile_filters` (names) and/or `source_profile_filter_ids` (IDs); the selected profiles are combined as an allowlist, so a match to any listed profile qualifies. Names match case-insensitively. Do not combine singular and plural settings on the same rule. On pair rules, choosing one form replaces the opposite form inherited from the pair. Profile selection controls syncing; it does not change Radarr's `hasFile`-based deletion presence.
 
 Map each source quality profile to an existing target profile by name or ID. Syncarr validates every configured profile before it writes to that target and never creates profiles. Unmapped source profiles are skipped. A mapped profile change updates an existing target movie or series, including one with a file; it does not change that item's path or move media. If applicable rules demand different profiles, roots, or monitoring states, Syncarr skips that target item and protects it from deletion for the run.
@@ -64,7 +77,7 @@ When Radarr deletion is caused by a filter mismatch, the entity log uses `reason
 
 File filters are evaluated against each source movie file or Sonarr episode file. `source_quality_match` is a regular expression matched against the file quality name. Custom-format filters use one of three modes: `any` matches at least one configured name, `all` requires every configured name, and `score` requires a minimum `CustomFormatScore`. Optional excluded names veto matches in `any` and `all` modes. Quality and custom-format conditions are combined with AND on the same file. Names match case-insensitively and exactly. A Sonarr series is added only when at least one episode file matches; matching episodes are monitored, and unmatched or fileless episodes are unmonitored. If multiple rules address the same target series, matching episode sets are combined so one rule cannot unmonitor an episode another rule needs.
 
-You can configure multi-job mode entirely with indexed environment variables instead of YAML. Set `SYNCARR_INSTANCE_COUNT` and either `SYNCARR_JOB_COUNT`, `SYNCARR_PAIR_COUNT`, or both. Instance fields use `SYNCARR_INSTANCE_1_ID`, `_TYPE`, `_URL`, and `_API_KEY`. Legacy job fields keep the `SYNCARR_JOB_N_*` names. Pair fields use `SYNCARR_PAIR_N_ID`, `_SOURCE`, `_TARGET`, and `_INTERVAL_SECONDS`; profile mappings use `_PROFILE_MAPPING_COUNT` and numbered `_SOURCE_PROFILE[_ID]` / `_TARGET_PROFILE[_ID]` fields; rules use `_RULE_COUNT`, `_RULE_M_ID`, and uppercase versions of the YAML rule settings. Pair and rule root mappings use `_ROOT_MAPPING_COUNT` and numbered `_ROOT_MAPPING_M_SOURCE` / `_TARGET`. List values are comma-separated. Set `SYNCARR_REINITIALIZE_B=true` to select the one-time run. Do not set `SYNCARR_CONFIG` at the same time.
+You can configure multi-job mode entirely with indexed environment variables instead of YAML. Set `SYNCARR_INSTANCE_COUNT` and either `SYNCARR_JOB_COUNT`, `SYNCARR_PAIR_COUNT`, or both. Instance fields use `SYNCARR_INSTANCE_1_ID`, `_TYPE`, `_URL`, and `_API_KEY`. Legacy job fields keep the `SYNCARR_JOB_N_*` names. Pair fields use `SYNCARR_PAIR_N_ID`, `_SOURCE`, `_TARGET`, and `_INTERVAL_SECONDS`; profile mappings use `_PROFILE_MAPPING_COUNT` and numbered `_SOURCE_PROFILE[_ID]` / `_TARGET_PROFILE[_ID]` fields plus an optional `_SOURCE_TAG`; rules use `_RULE_COUNT`, `_RULE_M_ID`, and uppercase versions of the YAML rule settings. Pair and rule root mappings use `_ROOT_MAPPING_COUNT` and numbered `_ROOT_MAPPING_M_SOURCE` / `_TARGET`. List values are comma-separated. Set `SYNCARR_REINITIALIZE_B=true` to select the one-time run. Do not set `SYNCARR_CONFIG` at the same time.
 
 Optional file-filter fields are `source_quality_match`, `source_custom_format_mode`, `source_custom_format_names`, `source_custom_format_exclude_names`, and `source_custom_format_minimum_score`. For Radarr, `delete_if_filter_not_matching` enables the per-rule filter-aware deletion behavior described above. Indexed legacy jobs use `SYNCARR_JOB_N_SOURCE_*`; pair settings use `SYNCARR_PAIR_N_SOURCE_*`; rule overrides use `SYNCARR_PAIR_N_RULE_M_SOURCE_*`. Custom-format name lists are comma-separated. For example:
 

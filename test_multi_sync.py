@@ -110,6 +110,9 @@ class FakeRadarrClient(object):
     def profiles(self):
         return self.profile_records
 
+    def tags(self):
+        return [{'id': tag_id, 'label': label} for label, tag_id in self.tag_ids.items()]
+
     def tag_id(self, label, create=False):
         if label not in self.tag_ids and create:
             self.tag_ids[label] = max([0] + list(self.tag_ids.values())) + 1
@@ -463,6 +466,71 @@ class ArrPairCycleTests(unittest.TestCase):
             self.assertEqual(payload['path'], '/target/movies/Movie')
             self.assertEqual(payload['rootFolderPath'], '/target/movies')
             self.assertIsNone(updates[0][2])
+
+    def run_tag_mapping(self, source_tags, tag_ids, target_items=None, extra_mappings=(),
+                        tag_error=None, rule=None):
+        source = FakeRadarrClient(('radarr', 'http://source-a'), [{
+            'id': 10, 'tmdbId': 100, 'title': 'Movie',
+            'path': '/source/movies/Movie', 'hasFile': True,
+            'qualityProfileId': 1, 'monitored': True, 'tags': source_tags,
+        }])
+        source.tag_ids = dict(tag_ids)
+        if tag_error:
+            def fail():
+                raise tag_error
+            source.tags = fail
+        target = FakeRadarrClient(('radarr', 'http://target'), target_items)
+        config = self.make_config('radarr', [{
+            'id': 'movies', 'source': 'source_a', 'target': 'target',
+            'target_root_path': '/target/movies',
+            'profile_mappings': self.default_mapping(1, 11) + [
+                {'source_profile_id': 1, 'source_tag': '5-Guest', 'target_profile_id': 12},
+            ] + list(extra_mappings),
+            'rules': [rule or {'id': 'all'}],
+        }])
+        success = _run_planned_cycle(config, config['all_jobs'],
+                                     {source.identity: source, target.identity: target})
+        return success, target
+
+    def existing_target(self, profile_id=11):
+        return [{'id': 20, 'tmdbId': 100, 'title': 'Movie',
+                 'path': '/target/movies/Movie', 'rootFolderPath': '/target/movies',
+                 'hasFile': True, 'movieFile': {'id': 201},
+                 'qualityProfileId': profile_id, 'tags': []}]
+
+    def test_source_tag_mapping_selects_profile_for_new_movie(self):
+        for tags, expected in (([7], 12), ([8], 11), ([], 11)):
+            success, target = self.run_tag_mapping(tags, {'5-guest': 7, 'other': 8})
+            self.assertTrue(success)
+            posts = [call for call in target.calls if call[0] == 'POST']
+            self.assertEqual([call[3]['qualityProfileId'] for call in posts], [expected])
+
+    def test_source_tag_mapping_updates_existing_movie_without_moving_it(self):
+        success, target = self.run_tag_mapping([7], {'5-guest': 7}, self.existing_target())
+        self.assertTrue(success)
+        updates = [call for call in target.calls if call[0] == 'PUT']
+        self.assertEqual(len(updates), 1)
+        self.assertEqual(updates[0][3]['qualityProfileId'], 12)
+        self.assertEqual(updates[0][3]['path'], '/target/movies/Movie')
+
+    def test_unknown_source_tag_leaves_plain_mapping_active(self):
+        success, target = self.run_tag_mapping([8], {'other': 8}, self.existing_target(12))
+        self.assertTrue(success)
+        self.assertEqual(target.calls[0][3]['qualityProfileId'], 11)
+
+    def test_unreadable_source_tags_block_target_writes(self):
+        success, target = self.run_tag_mapping(
+            [7], {'5-guest': 7}, self.existing_target(), tag_error=RuntimeError('offline'))
+        self.assertFalse(success)
+        self.assertEqual(target.calls, [])
+
+    def test_conflicting_source_tags_do_not_write_without_file_filters(self):
+        success, target = self.run_tag_mapping(
+            [7, 8], {'5-guest': 7, 'other': 8}, self.existing_target(),
+            extra_mappings=[{'source_profile_id': 1, 'source_tag': 'other',
+                             'target_profile_id': 11}])
+        self.assertTrue(success)
+        self.assertEqual(target.calls, [])
 
     def test_multiple_rules_share_inventory_and_update_one_target_record(self):
         source = FakeRadarrClient(('radarr', 'http://source-a'), [{
@@ -1332,6 +1400,20 @@ class RadarrReinitializationTests(unittest.TestCase):
         self.assertEqual([call[0] for call in target.calls],
                          ['UPDATE_MOVIE', 'SEARCH_MOVIES'])
         self.assertEqual(target.calls[-1], ('SEARCH_MOVIES', [20]))
+
+    def test_recovery_accepts_tag_only_profile_mapping(self):
+        for tags, expected_calls in (([7], ['UPDATE_MOVIE', 'SEARCH_MOVIES']), ([], [])):
+            source, target, job, unused_target_movie = self.make_fixture()
+            source.items[0].update({'qualityProfileId': 1, 'tags': tags})
+            job.update({'is_pair_rule': True, 'pair_id': 'movies', 'rule_id': 'all'})
+            context = self.make_run_context([job], {source.identity: source})
+            context['profile_maps_by_target'] = {
+                target.identity: {'movies': {1: {'default': None, 'by_tag': {7: 12}}}}}
+
+            self.assertTrue(_reinitialize_radarr_target(
+                [job], target, {20}, {source.identity: source, target.identity: target}, context))
+
+            self.assertEqual([call[0] for call in target.calls], expected_calls)
 
     def test_file_filter_mismatch_does_not_reactivate_target(self):
         source, target, job, unused_target_movie = self.make_fixture()
